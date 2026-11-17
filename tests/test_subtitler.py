@@ -1,15 +1,17 @@
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import patch
 
 # Ensure repo root is on sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from subtitler import generate_ass, generate_srt, generate_vtt, generate_txt
+from subtitler import ass_escape, extract_audio, generate_ass, generate_srt, generate_vtt, generate_txt
 
 
 @dataclass
@@ -68,6 +70,32 @@ class TestSubtitler(unittest.TestCase):
         self.assertIn(r"{\c&H0038BDF8&}SHOW{\c&H00FFFFFF&}", content)
         self.assertIn(r"{\c&H0038BDF8&}ZERO-TOKEN{\c&H00FFFFFF&}", content)
 
+
+    def test_ass_escapes_braces_and_collapses_newlines(self):
+        seg = [DummySegment(start=0.0, end=2.0, text="Alert {danger}\nbrace")]
+        out_ass = Path(self.test_dir) / "escape.ass"
+        generate_ass(seg, str(out_ass))
+        content = out_ass.read_text(encoding="utf-8")
+        self.assertIn("ALERT \\{DANGER\\} BRACE", content)
+        self.assertEqual(content.count("Dialogue:"), 1)
+
+    def test_ass_escape_helper(self):
+        self.assertEqual(ass_escape(" a \n b "), "a b")
+        self.assertEqual(ass_escape("{x}"), "\\{x\\}")
+
+    def test_vtt_sanitizes_cue_arrow(self):
+        seg = [DummySegment(start=0.0, end=1.0, text="A --> B")]
+        out_vtt = Path(self.test_dir) / "arrow.vtt"
+        generate_vtt(seg, str(out_vtt))
+        content = out_vtt.read_text(encoding="utf-8")
+        self.assertEqual(content.count("-->"), 1)
+        self.assertIn("A -> B", content)
+
+    def test_extract_audio_exits_on_ffmpeg_failure(self):
+        failure = subprocess.CalledProcessError(1, "ffmpeg", stderr=b"boom")
+        with patch("subprocess.run", side_effect=failure):
+            with self.assertRaises(SystemExit):
+                extract_audio("missing.mp4", "out.wav")
 
 if __name__ == "__main__":
     unittest.main()

@@ -34,6 +34,8 @@ python3 subtitler.py video.mp4 -l en --model small
 - `--device`: Compute device (`cpu` or `cuda`).
 - `--keywords`: Comma-separated words to highlight in karaoke ASS style.
 
+Transcript text is sanitised before export: braces and newlines are escaped so they cannot corrupt ASS `Dialogue` lines, and `-->` inside WebVTT cue text is neutralised. ffmpeg failures exit with the failing reason instead of a traceback.
+
 ---
 
 ## 📄 License

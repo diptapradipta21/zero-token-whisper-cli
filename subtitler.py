@@ -29,7 +29,19 @@ def extract_audio(input_file: str, output_wav: str) -> None:
         "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
         output_wav
     ]
-    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    try:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or b"").decode("utf-8", "ignore").strip().splitlines()
+        hint = detail[-1] if detail else "unknown ffmpeg error"
+        print(f"[-] ffmpeg failed to extract audio from {input_file}: {hint}", file=sys.stderr)
+        sys.exit(1)
+
+
+def ass_escape(text: str) -> str:
+    # Escape ASS control characters so raw transcript text cannot break Dialogue lines.
+    clean = " ".join(text.split())
+    return clean.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
 
 
 def generate_ass(segments: List[Any], output_ass: str, highlight_keywords: Optional[List[str]] = None) -> None:
@@ -58,7 +70,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             t_start = f"{int(start_h):01d}:{int(start_m):02d}:{start_s:05.2f}"
             t_end = f"{int(end_h):01d}:{int(end_m):02d}:{end_s:05.2f}"
 
-            text = s.text.strip().upper()
+            text = ass_escape(s.text).upper()
             for kw in keywords:
                 if kw.upper() in text:
                     text = text.replace(kw.upper(), f"{{\\c&H0038BDF8&}}{kw.upper()}{{\\c&H00FFFFFF&}}")
@@ -115,7 +127,8 @@ def generate_vtt(segments: List[Any], output_vtt: str) -> None:
 
             t_start = f"{int(start_h):02d}:{int(start_m):02d}:{start_s_int:02d}.{start_ms:03d}"
             t_end = f"{int(end_h):02d}:{int(end_m):02d}:{end_s_int:02d}.{end_ms:03d}"
-            f.write(f"{idx}\n{t_start} --> {t_end}\n{s.text.strip()}\n\n")
+            text = s.text.strip().replace("-->", "->")
+            f.write(f"{idx}\n{t_start} --> {t_end}\n{text}\n\n")
     print(f"[✓] Generated WebVTT subtitle file: {output_vtt}")
 
 
