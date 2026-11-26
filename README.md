@@ -33,8 +33,11 @@ python3 subtitler.py video.mp4 -l en --model small
 - `--model`: Model size (`tiny`, `base`, `small`, `medium`).
 - `--device`: Compute device (`cpu` or `cuda`).
 - `--keywords`: Comma-separated words to highlight in karaoke ASS style.
+- `--version`: Print the CLI version and exit.
 
 Transcript text is sanitised before export: braces and newlines are escaped so they cannot corrupt ASS `Dialogue` lines, and `-->` inside WebVTT cue text is neutralised. ffmpeg failures exit with the failing reason instead of a traceback.
+
+Timestamps are rounded to the millisecond before splitting, so a boundary like `59.9996s` renders as `00:01:00,000` (`0:01:00.00` in ASS) instead of the invalid `00:00:60,000`. Negative starts clamp to zero.
 
 ---
 

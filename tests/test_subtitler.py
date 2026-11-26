@@ -97,5 +97,40 @@ class TestSubtitler(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 extract_audio("missing.mp4", "out.wav")
 
+class TestTimestampCarry(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_rounding_rolls_seconds_into_minutes_srt(self):
+        out = Path(self.test_dir) / "carry.srt"
+        generate_srt([DummySegment(59.9996, 60.5, "edge")], str(out))
+        content = out.read_text(encoding="utf-8")
+        self.assertIn("00:01:00,000 --> 00:01:00,500", content)
+        self.assertNotIn("00:00:60", content)
+
+    def test_rounding_rolls_into_hours_vtt(self):
+        out = Path(self.test_dir) / "carry.vtt"
+        generate_vtt([DummySegment(3599.9999, 3602.0, "hour")], str(out))
+        content = out.read_text(encoding="utf-8")
+        self.assertIn("01:00:00.000 --> 01:00:02.000", content)
+        self.assertNotIn("00:59:60", content)
+
+    def test_ass_timestamp_never_prints_60_seconds(self):
+        out = Path(self.test_dir) / "carry.ass"
+        generate_ass([DummySegment(59.9996, 60.5, "edge")], str(out))
+        dialogue = [l for l in out.read_text(encoding="utf-8").splitlines() if l.startswith("Dialogue")]
+        self.assertEqual(len(dialogue), 1)
+        self.assertIn(",0:01:00.00,0:01:00.50,", dialogue[0])
+        self.assertNotIn("0:00:60", dialogue[0])
+
+    def test_negative_start_is_clamped(self):
+        out = Path(self.test_dir) / "neg.srt"
+        generate_srt([DummySegment(-0.4, 1.0, "clamp")], str(out))
+        self.assertIn("00:00:00,000 --> 00:00:01,000", out.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

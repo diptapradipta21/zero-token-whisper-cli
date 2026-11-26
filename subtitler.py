@@ -13,7 +13,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
+
+__version__ = "0.4.0"
 
 
 def check_dependencies() -> None:
@@ -44,6 +46,26 @@ def ass_escape(text: str) -> str:
     return clean.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
 
 
+def _split_ts(seconds: float) -> Tuple[int, int, int, int]:
+    """Break seconds into (h, m, s, ms), rounding to the millisecond first so a
+    value like 59.9996 becomes 00:01:00,000 instead of the invalid 00:00:60,000."""
+    total_ms = max(0, int(round(seconds * 1000)))
+    total_s, ms = divmod(total_ms, 1000)
+    h, rem = divmod(total_s, 3600)
+    m, s = divmod(rem, 60)
+    return h, m, s, ms
+
+
+def _ass_ts(seconds: float) -> str:
+    h, m, s, ms = _split_ts(seconds)
+    return f"{h:d}:{m:02d}:{s:02d}.{ms // 10:02d}"
+
+
+def _srt_ts(seconds: float, sep: str = ",") -> str:
+    h, m, s, ms = _split_ts(seconds)
+    return f"{h:02d}:{m:02d}:{s:02d}{sep}{ms:03d}"
+
+
 def generate_ass(segments: List[Any], output_ass: str, highlight_keywords: Optional[List[str]] = None) -> None:
     keywords = [k.lower().strip() for k in (highlight_keywords or []) if k.strip()]
 
@@ -62,13 +84,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     with open(output_ass, "w", encoding="utf-8") as f:
         f.write(header)
         for s in segments:
-            start_m, start_s = divmod(s.start, 60)
-            start_h, start_m = divmod(start_m, 60)
-            end_m, end_s = divmod(s.end, 60)
-            end_h, end_m = divmod(end_m, 60)
-
-            t_start = f"{int(start_h):01d}:{int(start_m):02d}:{start_s:05.2f}"
-            t_end = f"{int(end_h):01d}:{int(end_m):02d}:{end_s:05.2f}"
+            t_start = _ass_ts(s.start)
+            t_end = _ass_ts(s.end)
 
             text = ass_escape(s.text).upper()
             for kw in keywords:
@@ -82,24 +99,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 def generate_srt(segments: List[Any], output_srt: str) -> None:
     with open(output_srt, "w", encoding="utf-8") as f:
         for idx, s in enumerate(segments, start=1):
-            start_m, start_s = divmod(s.start, 60)
-            start_h, start_m = divmod(start_m, 60)
-            start_s_int = int(start_s)
-            start_ms = int(round((start_s - start_s_int) * 1000))
-            if start_ms >= 1000:
-                start_s_int += 1
-                start_ms = 0
-
-            end_m, end_s = divmod(s.end, 60)
-            end_h, end_m = divmod(end_m, 60)
-            end_s_int = int(end_s)
-            end_ms = int(round((end_s - end_s_int) * 1000))
-            if end_ms >= 1000:
-                end_s_int += 1
-                end_ms = 0
-
-            t_start = f"{int(start_h):02d}:{int(start_m):02d}:{start_s_int:02d},{start_ms:03d}"
-            t_end = f"{int(end_h):02d}:{int(end_m):02d}:{end_s_int:02d},{end_ms:03d}"
+            t_start = _srt_ts(s.start, sep=",")
+            t_end = _srt_ts(s.end, sep=",")
             f.write(f"{idx}\n{t_start} --> {t_end}\n{s.text.strip()}\n\n")
     print(f"[✓] Generated SRT subtitle file: {output_srt}")
 
@@ -109,24 +110,8 @@ def generate_vtt(segments: List[Any], output_vtt: str) -> None:
     with open(output_vtt, "w", encoding="utf-8") as f:
         f.write("WEBVTT\n\n")
         for idx, s in enumerate(segments, start=1):
-            start_m, start_s = divmod(s.start, 60)
-            start_h, start_m = divmod(start_m, 60)
-            start_s_int = int(start_s)
-            start_ms = int(round((start_s - start_s_int) * 1000))
-            if start_ms >= 1000:
-                start_s_int += 1
-                start_ms = 0
-
-            end_m, end_s = divmod(s.end, 60)
-            end_h, end_m = divmod(end_m, 60)
-            end_s_int = int(end_s)
-            end_ms = int(round((end_s - end_s_int) * 1000))
-            if end_ms >= 1000:
-                end_s_int += 1
-                end_ms = 0
-
-            t_start = f"{int(start_h):02d}:{int(start_m):02d}:{start_s_int:02d}.{start_ms:03d}"
-            t_end = f"{int(end_h):02d}:{int(end_m):02d}:{end_s_int:02d}.{end_ms:03d}"
+            t_start = _srt_ts(s.start, sep=".")
+            t_end = _srt_ts(s.end, sep=".")
             text = s.text.strip().replace("-->", "->")
             f.write(f"{idx}\n{t_start} --> {t_end}\n{text}\n\n")
     print(f"[✓] Generated WebVTT subtitle file: {output_vtt}")
@@ -151,6 +136,7 @@ def main() -> None:
     parser.add_argument("--language", "-l", help="Language code (e.g. 'en', 'id'). Omit for auto-detection.")
     parser.add_argument("--device", default="cpu", choices=["cpu", "cuda"], help="Inference device (cpu, cuda, default: cpu)")
     parser.add_argument("--keywords", help="Comma-separated keywords to highlight with gold color in ASS subtitles")
+    parser.add_argument("--version", action="version", version=f"zero-token-whisper-cli {__version__}")
 
     args = parser.parse_args()
     check_dependencies()
