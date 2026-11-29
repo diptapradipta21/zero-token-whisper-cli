@@ -11,7 +11,7 @@ from unittest.mock import patch
 # Ensure repo root is on sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from subtitler import ass_escape, extract_audio, generate_ass, generate_srt, generate_vtt, generate_txt
+from subtitler import ass_escape, extract_audio, generate_ass, generate_srt, generate_vtt, generate_txt, sanitise_segments
 
 
 @dataclass
@@ -130,6 +130,35 @@ class TestTimestampCarry(unittest.TestCase):
         out = Path(self.test_dir) / "neg.srt"
         generate_srt([DummySegment(-0.4, 1.0, "clamp")], str(out))
         self.assertIn("00:00:00,000 --> 00:00:01,000", out.read_text(encoding="utf-8"))
+
+
+class TestDegenerateCues(unittest.TestCase):
+    """Whisper emits zero-length and inverted cues on noise-only spans."""
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_zero_length_cue_is_widened(self):
+        clean = sanitise_segments([DummySegment(2.0, 2.0, "blip")])
+        self.assertGreater(clean[0].end, clean[0].start)
+
+    def test_inverted_cue_is_widened(self):
+        clean = sanitise_segments([DummySegment(5.0, 4.0, "backwards")])
+        self.assertGreaterEqual(clean[0].end - clean[0].start, 0.04)
+
+    def test_backwards_start_never_rewinds(self):
+        clean = sanitise_segments([DummySegment(1.0, 2.0, "a"), DummySegment(0.5, 1.5, "b")])
+        self.assertLessEqual(clean[1].start, clean[1].end)
+        self.assertGreaterEqual(clean[1].start, clean[0].start)
+
+    def test_vtt_has_no_zero_duration_cues(self):
+        out = Path(self.test_dir) / "zero.vtt"
+        generate_vtt([DummySegment(3.0, 3.0, "empty")], str(out))
+        cue = [l for l in out.read_text(encoding="utf-8").splitlines() if "-->" in l][0]
+        self.assertNotEqual(cue.split(" --> ")[0], cue.split(" --> ")[1])
 
 
 if __name__ == "__main__":

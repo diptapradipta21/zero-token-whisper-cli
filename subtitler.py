@@ -13,9 +13,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 from typing import Any, List, Optional, Tuple
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
+
+WHISPER_MODELS = [
+    "tiny", "tiny.en", "base", "base.en", "small", "small.en",
+    "medium", "medium.en", "large-v1", "large-v2", "large-v3",
+    "large-v3-turbo", "distil-large-v3",
+]
 
 
 def check_dependencies() -> None:
@@ -66,7 +73,29 @@ def _srt_ts(seconds: float, sep: str = ",") -> str:
     return f"{h:02d}:{m:02d}:{s:02d}{sep}{ms:03d}"
 
 
+MIN_CUE_SECONDS = 0.04
+
+
+def sanitise_segments(segments: List[Any]) -> List[Any]:
+    """Return cues with valid, strictly positive intervals.
+
+    Whisper emits end == start (sometimes end < start) on noise-only spans.
+    Those become cues players silently drop and WebVTT validators reject, so
+    each cue is widened to at least MIN_CUE_SECONDS and starts never move
+    backwards.
+    """
+    clean: List[Any] = []
+    floor = 0.0
+    for s in segments:
+        start = max(floor, float(s.start), 0.0)
+        end = max(float(s.end), start + MIN_CUE_SECONDS)
+        clean.append(SimpleNamespace(start=start, end=end, text=s.text))
+        floor = start
+    return clean
+
+
 def generate_ass(segments: List[Any], output_ass: str, highlight_keywords: Optional[List[str]] = None) -> None:
+    segments = sanitise_segments(segments)
     keywords = [k.lower().strip() for k in (highlight_keywords or []) if k.strip()]
 
     header = """[Script Info]
@@ -97,6 +126,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def generate_srt(segments: List[Any], output_srt: str) -> None:
+    segments = sanitise_segments(segments)
     with open(output_srt, "w", encoding="utf-8") as f:
         for idx, s in enumerate(segments, start=1):
             t_start = _srt_ts(s.start, sep=",")
@@ -107,6 +137,7 @@ def generate_srt(segments: List[Any], output_srt: str) -> None:
 
 def generate_vtt(segments: List[Any], output_vtt: str) -> None:
     """Export segments to HTML5-compliant WebVTT subtitle format."""
+    segments = sanitise_segments(segments)
     with open(output_vtt, "w", encoding="utf-8") as f:
         f.write("WEBVTT\n\n")
         for idx, s in enumerate(segments, start=1):
@@ -119,6 +150,7 @@ def generate_vtt(segments: List[Any], output_vtt: str) -> None:
 
 def generate_txt(segments: List[Any], output_txt: str) -> None:
     """Export plain text transcript without timestamps or formatting headers."""
+    segments = sanitise_segments(segments)
     with open(output_txt, "w", encoding="utf-8") as f:
         for s in segments:
             line = s.text.strip()
@@ -132,7 +164,8 @@ def main() -> None:
     parser.add_argument("media", help="Path to input video or audio file")
     parser.add_argument("--output", "-o", help="Path to output subtitle file (.ass, .srt, .vtt, or .txt)")
     parser.add_argument("--format", "-f", choices=["ass", "srt", "vtt", "txt"], help="Subtitle format (default: auto from extension, or ass)")
-    parser.add_argument("--model", default="base", help="Whisper model size (tiny, base, small, medium, default: base)")
+    parser.add_argument("--model", default="base", choices=WHISPER_MODELS,
+                        help="Whisper model size (default: base)")
     parser.add_argument("--language", "-l", help="Language code (e.g. 'en', 'id'). Omit for auto-detection.")
     parser.add_argument("--device", default="cpu", choices=["cpu", "cuda"], help="Inference device (cpu, cuda, default: cpu)")
     parser.add_argument("--keywords", help="Comma-separated keywords to highlight with gold color in ASS subtitles")
@@ -163,6 +196,7 @@ def main() -> None:
             target_format = "ass"
 
     out_file = args.output or f"{media_path.stem}.{target_format}"
+    Path(out_file).parent.mkdir(parents=True, exist_ok=True)
 
     # Safe temp wav allocation
     temp_wav_file = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
@@ -170,14 +204,14 @@ def main() -> None:
     temp_wav_file.close()
 
     try:
-        print(f"[*] Extracting audio from: {media_path.name}")
-        extract_audio(str(media_path), temp_wav)
-
         try:
             from faster_whisper import WhisperModel
         except ImportError:
             print("[-] faster-whisper is not installed. Install with: pip install faster-whisper", file=sys.stderr)
             sys.exit(1)
+
+        print(f"[*] Extracting audio from: {media_path.name}")
+        extract_audio(str(media_path), temp_wav)
 
         compute_type = "float16" if args.device == "cuda" else "int8"
         print(f"[*] Loading model '{args.model}' on {args.device} ({compute_type})...")
