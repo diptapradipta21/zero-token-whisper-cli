@@ -22,6 +22,9 @@ python3 subtitler.py video.mp4 -o output.vtt
 
 # Specify language and Whisper model size
 python3 subtitler.py video.mp4 -l en --model small
+
+# Keep every subtitle line under 32 characters (0 turns wrapping off)
+python3 subtitler.py video.mp4 -o output.srt --max-chars 32
 ```
 
 ---
@@ -33,9 +36,10 @@ python3 subtitler.py video.mp4 -l en --model small
 - `--model`: Model size (`tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo`, `distil-large-v3`, ...). Validated up front, so a typo fails before any audio is processed.
 - `--device`: Compute device (`cpu` or `cuda`).
 - `--keywords`: Comma-separated words to highlight in karaoke ASS style.
+- `--max-chars`: Wrap cue text at N characters per line (default 42, `0` disables wrapping). Values below 10 are rejected, and an over-long single word is kept whole instead of sliced.
 - `--version`: Print the CLI version and exit.
 
-Transcript text is sanitised before export: braces and newlines are escaped so they cannot corrupt ASS `Dialogue` lines, and `-->` inside WebVTT cue text is neutralised. ffmpeg failures exit with the failing reason instead of a traceback.
+Transcript text is sanitised before export: whitespace is collapsed so embedded newlines and blank lines cannot split an SRT/WebVTT cue, braces are escaped in ASS `Dialogue` lines, `&` and `<` are entity-escaped in WebVTT cue text, and `-->` is neutralised. Cue bodies are word-wrapped to `--max-chars` (ASS uses `\N` breaks), so long Whisper segments stay readable on phones instead of running off screen. ffmpeg failures exit with the failing reason instead of a traceback.
 
 Timestamps are rounded to the millisecond before splitting, so a boundary like `59.9996s` renders as `00:01:00,000` (`0:01:00.00` in ASS) instead of the invalid `00:00:60,000`. Negative starts clamp to zero. Degenerate cues (Whisper sometimes returns `end == start`, or even `end < start`, on noise-only spans) are widened to at least 40 ms and never start before the previous cue, because players silently drop zero-duration cues and WebVTT validators reject them. Missing output directories are created automatically, and a missing `faster-whisper` install is reported before ffmpeg spends minutes extracting audio.
 

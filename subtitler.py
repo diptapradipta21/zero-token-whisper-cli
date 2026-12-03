@@ -16,7 +16,7 @@ import tempfile
 from types import SimpleNamespace
 from typing import Any, List, Optional, Tuple
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 WHISPER_MODELS = [
     "tiny", "tiny.en", "base", "base.en", "small", "small.en",
@@ -75,6 +75,34 @@ def _srt_ts(seconds: float, sep: str = ",") -> str:
 
 MIN_CUE_SECONDS = 0.04
 
+DEFAULT_MAX_CHARS = 42  # Netflix-style readability ceiling per subtitle line
+
+
+# Collapse whitespace (embedded newlines break SRT/VTT cues) then greedily wrap
+# into lines of at most max_chars. max_chars=0 disables wrapping. A single
+# over-long word is kept intact rather than sliced.
+def wrap_cue(text: str, max_chars: int = DEFAULT_MAX_CHARS) -> List[str]:
+    words = text.split()
+    if not words:
+        return [""]
+    if not max_chars:
+        return [" ".join(words)]
+    lines: List[str] = []
+    current = words[0]
+    for word in words[1:]:
+        if len(current) + 1 + len(word) > max_chars:
+            lines.append(current)
+            current = word
+        else:
+            current = f"{current} {word}"
+    lines.append(current)
+    return lines
+
+
+# Escape cue text so HTML-ish characters are not parsed as WebVTT tags.
+def vtt_escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;")
+
 
 def sanitise_segments(segments: List[Any]) -> List[Any]:
     """Return cues with valid, strictly positive intervals.
@@ -94,7 +122,8 @@ def sanitise_segments(segments: List[Any]) -> List[Any]:
     return clean
 
 
-def generate_ass(segments: List[Any], output_ass: str, highlight_keywords: Optional[List[str]] = None) -> None:
+def generate_ass(segments: List[Any], output_ass: str, highlight_keywords: Optional[List[str]] = None,
+                 max_chars: int = DEFAULT_MAX_CHARS) -> None:
     segments = sanitise_segments(segments)
     keywords = [k.lower().strip() for k in (highlight_keywords or []) if k.strip()]
 
@@ -116,7 +145,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             t_start = _ass_ts(s.start)
             t_end = _ass_ts(s.end)
 
-            text = ass_escape(s.text).upper()
+            text = "\\N".join(ass_escape(line).upper() for line in wrap_cue(s.text, max_chars))
             for kw in keywords:
                 if kw.upper() in text:
                     text = text.replace(kw.upper(), f"{{\\c&H0038BDF8&}}{kw.upper()}{{\\c&H00FFFFFF&}}")
@@ -125,17 +154,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     print(f"[✓] Generated ASS subtitle file: {output_ass}")
 
 
-def generate_srt(segments: List[Any], output_srt: str) -> None:
+def generate_srt(segments: List[Any], output_srt: str, max_chars: int = DEFAULT_MAX_CHARS) -> None:
     segments = sanitise_segments(segments)
     with open(output_srt, "w", encoding="utf-8") as f:
         for idx, s in enumerate(segments, start=1):
             t_start = _srt_ts(s.start, sep=",")
             t_end = _srt_ts(s.end, sep=",")
-            f.write(f"{idx}\n{t_start} --> {t_end}\n{s.text.strip()}\n\n")
+            body = "\n".join(wrap_cue(s.text, max_chars))
+            f.write(f"{idx}\n{t_start} --> {t_end}\n{body}\n\n")
     print(f"[✓] Generated SRT subtitle file: {output_srt}")
 
 
-def generate_vtt(segments: List[Any], output_vtt: str) -> None:
+def generate_vtt(segments: List[Any], output_vtt: str, max_chars: int = DEFAULT_MAX_CHARS) -> None:
     """Export segments to HTML5-compliant WebVTT subtitle format."""
     segments = sanitise_segments(segments)
     with open(output_vtt, "w", encoding="utf-8") as f:
@@ -143,8 +173,8 @@ def generate_vtt(segments: List[Any], output_vtt: str) -> None:
         for idx, s in enumerate(segments, start=1):
             t_start = _srt_ts(s.start, sep=".")
             t_end = _srt_ts(s.end, sep=".")
-            text = s.text.strip().replace("-->", "->")
-            f.write(f"{idx}\n{t_start} --> {t_end}\n{text}\n\n")
+            body = "\n".join(wrap_cue(vtt_escape(s.text.replace("-->", "->")), max_chars))
+            f.write(f"{idx}\n{t_start} --> {t_end}\n{body}\n\n")
     print(f"[✓] Generated WebVTT subtitle file: {output_vtt}")
 
 
@@ -159,6 +189,16 @@ def generate_txt(segments: List[Any], output_txt: str) -> None:
     print(f"[✓] Generated plain text transcript file: {output_txt}")
 
 
+def _max_chars_arg(value: str) -> int:
+    try:
+        count = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be an integer")
+    if count != 0 and count < 10:
+        raise argparse.ArgumentTypeError("must be 0 (no wrapping) or at least 10")
+    return count
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Zero-Token Offline Subtitle Generator via Faster-Whisper.")
     parser.add_argument("media", help="Path to input video or audio file")
@@ -169,6 +209,8 @@ def main() -> None:
     parser.add_argument("--language", "-l", help="Language code (e.g. 'en', 'id'). Omit for auto-detection.")
     parser.add_argument("--device", default="cpu", choices=["cpu", "cuda"], help="Inference device (cpu, cuda, default: cpu)")
     parser.add_argument("--keywords", help="Comma-separated keywords to highlight with gold color in ASS subtitles")
+    parser.add_argument("--max-chars", type=_max_chars_arg, default=DEFAULT_MAX_CHARS,
+                        help=f"Wrap cue text at N characters per line; 0 disables wrapping (default: {DEFAULT_MAX_CHARS})")
     parser.add_argument("--version", action="version", version=f"zero-token-whisper-cli {__version__}")
 
     args = parser.parse_args()
@@ -227,14 +269,14 @@ def main() -> None:
         print(f"[✓] Transcription finished: detected language '{info.language}' (prob: {info.language_probability:.2f})")
 
         if target_format == "srt":
-            generate_srt(segments_list, out_file)
+            generate_srt(segments_list, out_file, args.max_chars)
         elif target_format == "vtt":
-            generate_vtt(segments_list, out_file)
+            generate_vtt(segments_list, out_file, args.max_chars)
         elif target_format == "txt":
             generate_txt(segments_list, out_file)
         else:
             kw_list = args.keywords.split(",") if args.keywords else []
-            generate_ass(segments_list, out_file, kw_list)
+            generate_ass(segments_list, out_file, kw_list, args.max_chars)
 
     finally:
         if Path(temp_wav).exists():
